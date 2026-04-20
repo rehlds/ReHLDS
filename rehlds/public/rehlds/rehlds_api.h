@@ -270,6 +270,10 @@ typedef IVoidHookChainRegistry<sizebuf_t *> IRehldsHookRegistry_SV_SendResources
 typedef IVoidHookChain<model_t *, float, int, const vec_t *, const vec_t *, const unsigned char *, const unsigned char *, int, const edict_t *> IRehldsHook_SV_StudioSetupBones;
 typedef IVoidHookChainRegistry<model_t *, float, int, const vec_t *, const vec_t *, const unsigned char *, const unsigned char *, int, const edict_t *> IRehldsHookRegistry_SV_StudioSetupBones;
 
+//SV_TestEntityPosition hook
+typedef IHookChain<edict_t*, edict_t*> IRehldsHook_SV_TestEntityPosition;
+typedef IHookChainRegistry<edict_t*, edict_t*> IRehldsHookRegistry_SV_TestEntityPosition;
+
 class IRehldsHookchains {
 public:
 	virtual ~IRehldsHookchains() { }
@@ -331,6 +335,7 @@ public:
 	virtual IRehldsHookRegistry_SV_AllowPhysent* SV_AllowPhysent() = 0;
 	virtual IRehldsHookRegistry_SV_SendResources* SV_SendResources() = 0;
 	virtual IRehldsHookRegistry_SV_StudioSetupBones* SV_StudioSetupBones() = 0;
+	virtual IRehldsHookRegistry_SV_TestEntityPosition* SV_TestEntityPosition() = 0;
 };
 
 struct RehldsFuncs_t {
