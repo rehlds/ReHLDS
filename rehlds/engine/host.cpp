@@ -686,8 +686,8 @@ float Host_GetDedicatedTicrate()
 static double g_flNextDedicatedFrameTime = 0.0;
 
 // Wall-clock seconds until Host_FilterTime() will accept the next dedicated server frame
-// (<= 0 if a frame is already due). Only meaningful when the tick rate is > 0.
-double Host_GetDedicatedFrameWaitTime()
+// (<= 0 if a frame is already due). fps is the current tick rate and must be > 0.
+double Host_GetDedicatedFrameWaitTime(float fps)
 {
 	double timescale = sys_timescale.value;
 	if (timescale <= 0.0)
@@ -697,7 +697,12 @@ double Host_GetDedicatedFrameWaitTime()
 	// for the wall-clock time passed since then
 	double now = realtime + timescale * (Sys_FloatTime() - eng->GetCurTime());
 
-	return (g_flNextDedicatedFrameTime - now) / timescale;
+	// Same limit as Host_FilterTime(): never more than one frame of the current tick rate away
+	double next = g_flNextDedicatedFrameTime;
+	if (next > now + 1.0 / fps)
+		next = now + 1.0 / fps;
+
+	return (next - now) / timescale;
 }
 #endif // REHLDS_FIXES
 
@@ -707,10 +712,11 @@ double Host_GetDedicatedFrameWaitTime()
 DLL_EXPORT int Host_GetFrameSleepTime()
 {
 #ifdef REHLDS_FIXES
-	if (!g_bIsDedicatedServer || Host_GetDedicatedTicrate() <= 0.0f)
+	float fps = Host_GetDedicatedTicrate();
+	if (!g_bIsDedicatedServer || fps <= 0.0f)
 		return -1;
 
-	double wait = Host_GetDedicatedFrameWaitTime();
+	double wait = Host_GetDedicatedFrameWaitTime(fps);
 	if (wait <= 0.0)
 		return 0;
 
@@ -746,15 +752,20 @@ qboolean Host_FilterTime(float time)
 		if (fps > 0.0f)
 		{
 #ifdef REHLDS_FIXES
+			double interval = 1.0 / fps;
+
+			// The tick rate was raised: don't wait for a frame scheduled with the old, longer interval
+			if (g_flNextDedicatedFrameTime > realtime + interval)
+				g_flNextDedicatedFrameTime = realtime + interval;
+
 			if (realtime < g_flNextDedicatedFrameTime)
 				return FALSE;
 
-			double interval = 1.0 / fps;
 			g_flNextDedicatedFrameTime += interval;
 
-			// More than a whole frame behind (hitch, map load, tick rate changed): resync instead of
-			// running a burst of catch-up frames
-			if (g_flNextDedicatedFrameTime <= realtime || g_flNextDedicatedFrameTime > realtime + interval)
+			// More than a whole frame behind (hitch, map load): resync instead of running a burst
+			// of catch-up frames
+			if (g_flNextDedicatedFrameTime <= realtime)
 				g_flNextDedicatedFrameTime = realtime + interval;
 #else
 			if (1.0f / (fps + 1.0f) > realtime - oldrealtime)

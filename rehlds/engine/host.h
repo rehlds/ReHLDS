@@ -98,7 +98,7 @@ void Host_CheckDyanmicStructures(void);
 void Host_ClearMemory(qboolean bQuiet);
 float Host_GetDedicatedTicrate();
 #ifdef REHLDS_FIXES
-double Host_GetDedicatedFrameWaitTime();
+double Host_GetDedicatedFrameWaitTime(float fps);
 #endif
 DLL_EXPORT int Host_GetFrameSleepTime();
 qboolean Host_FilterTime(float time);

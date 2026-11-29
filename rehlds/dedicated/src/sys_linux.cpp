@@ -214,6 +214,12 @@ void Sys_InitPingboost()
 	Sys_Sleep = Sleep_Old;
 
 #ifdef LAUNCHER_FIXES
+	// Called again on every in-process restart (_restart): don't leak the previous timer
+	if (g_iTimerFd >= 0) {
+		close(g_iTimerFd);
+		g_iTimerFd = -1;
+	}
+
 	Host_GetFrameSleepTime = (FrameSleepTime_t)Sys_GetProcAddress(g_pEngineModule, "Host_GetFrameSleepTime");
 #endif
 
