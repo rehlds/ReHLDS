@@ -4999,6 +4999,16 @@ void SV_WriteEntitiesToClient(client_t *client, sizebuf_t *msg)
 		auto &entityState = curPack->entities[i];
 		if (entityState.number > MAX_CLIENTS)
 		{
+			// Prevent crash "Bad model on beam ( not sprite )" on client-side
+			// by reclassifying beam entities that reference a studio model
+			if ((entityState.entityType & ENTITY_BEAM) == ENTITY_BEAM
+				&& entityState.modelindex >= 0 && entityState.modelindex < MAX_MODELS
+				&& g_psv.models[entityState.modelindex]
+				&& g_psv.models[entityState.modelindex]->type != mod_sprite)
+			{
+				entityState.entityType = ENTITY_NORMAL;
+			}
+
 			if (entityState.movetype == MOVETYPE_FOLLOW)
 			{
 				if (entityState.aiment > 0 && entityState.aiment < g_psv.num_edicts)
