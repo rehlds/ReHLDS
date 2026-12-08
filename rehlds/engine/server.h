@@ -499,6 +499,9 @@ int SV_CheckUserInfo_internal(netadr_t *adr, char *userinfo, qboolean bIsReconne
 int SV_FindEmptySlot(netadr_t *adr, int *pslot, client_t ** ppClient);
 void SV_ConnectClient(void);
 void SV_ConnectClient_internal(void);
+#ifdef REHLDS_FIXES
+qboolean SV_IsReconnectSlot(client_t *cl, const netadr_t &adr);
+#endif
 void SVC_Ping(void);
 int SV_GetChallenge(const netadr_t& adr);
 void SVC_GetChallenge(void);

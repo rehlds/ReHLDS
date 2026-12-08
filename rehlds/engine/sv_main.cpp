@@ -2281,7 +2281,16 @@ int EXT_FUNC SV_CheckUserInfo_internal(netadr_t *adr, char *userinfo, qboolean b
 
 	case TYPE_PROXY:
 		SV_CountProxies(&proxies);
+#ifdef REHLDS_FIXES
+		// A reconnecting proxy is still counted in its own slot, so it's let through.
+		// A player slot taken over by a proxy is not, so it gets the limit like a new one.
+		if (bIsReconnecting && nReconnectSlot >= 0 && nReconnectSlot < g_psvs.maxclients && g_psvs.clients[nReconnectSlot].proxy)
+			return 1;
+
+		if (proxies >= sv_proxies.value)
+#else
 		if (proxies >= sv_proxies.value && !bIsReconnecting)
+#endif
 		{
 			SV_RejectConnection(adr, "Proxy slots are full.\n");
 			return 0;
@@ -2327,6 +2336,25 @@ void SV_ConnectClient(void)
 {
 	g_RehldsHookchains.m_SV_ConnectClient.callChain(SV_ConnectClient_internal);
 }
+
+#ifdef REHLDS_FIXES
+// Whether a connect from adr takes over this slot instead of a free one.
+// Same ip:port, or same ip and the slot has been silent for 10 s (a crashed client
+// coming back on another port). Only a slot in use counts: SV_DropClient keeps
+// netchan.remote_address, so a freed slot would otherwise match its last owner's
+// ip forever and turn any later connect from that ip into a "reconnect", which
+// skips SV_FindEmptySlot and the sv_proxies limit.
+qboolean SV_IsReconnectSlot(client_t *cl, const netadr_t &adr)
+{
+	if (!cl->active && !cl->spawned && !cl->connected)
+		return FALSE;
+
+	if (!NET_CompareBaseAdr(adr, cl->netchan.remote_address))
+		return FALSE;
+
+	return adr.port == cl->netchan.remote_address.port || realtime - cl->netchan.last_received > 10.0;
+}
+#endif // REHLDS_FIXES
 
 void EXT_FUNC SV_ConnectClient_internal(void)
 {
@@ -2409,12 +2437,7 @@ void EXT_FUNC SV_ConnectClient_internal(void)
 				break;
 			}
 #else // REHLDS_FIXES
-			auto isTimedOut = [](client_t* cl)
-			{
-				return realtime - cl->netchan.last_received > 10.0;
-			};
-
-			if (NET_CompareBaseAdr(adr, client->netchan.remote_address) && (adr.port == client->netchan.remote_address.port || isTimedOut(client))) {
+			if (SV_IsReconnectSlot(client, adr)) {
 				reconnect = TRUE;
 				break;
 			}
