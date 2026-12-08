@@ -293,6 +293,9 @@
     <ClCompile Include="..\engine\delta_jit.cpp">
       <Filter>engine</Filter>
     </ClCompile>
+    <ClCompile Include="..\unittests\reconnect_tests.cpp">
+      <Filter>unittests</Filter>
+    </ClCompile>
     <ClCompile Include="..\unittests\delta_tests.cpp">
       <Filter>unittests</Filter>
     </ClCompile>
