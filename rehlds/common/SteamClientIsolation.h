@@ -47,9 +47,11 @@
 // The backing key is created with a name unique to this invocation (PID + tick + counter) under a shared volatile
 // container, so two HLDS/HLTV processes under the same Windows account never share it. RegCreateKeyExA opens an
 // existing key and ignores REG_OPTION_VOLATILE in that case, so the leaf must come back as REG_CREATED_NEW_KEY; a
-// key this invocation did not create is never adopted and never deleted. Teardown restores HKCU first and verifies
-// it (a stuck redirection would make the whole process read the sandbox after init), then deletes only our own key
-// through a handle opened against the real hive, which stays valid regardless of the override state.
+// key this invocation did not create is never adopted and never deleted. Teardown restores HKCU first and checks
+// the returned status; the key is deleted (through a handle opened against the real hive, so the right key is hit
+// regardless of the override) only when the restore actually succeeded. If the restore fails, HKCU is still mapped
+// to the key, so the key is left in place (it is volatile and goes away on logoff) rather than deleted out from
+// under the still-running process, and the failing LSTATUS is logged.
 class CSteamClientIsolation
 {
 public:
@@ -102,11 +104,13 @@ public:
 			return;
 		}
 
-		if (RegOverridePredefKey(HKEY_CURRENT_USER, hKey) != ERROR_SUCCESS)
+		LSTATUS overrideStatus = RegOverridePredefKey(HKEY_CURRENT_USER, hKey);
+		if (overrideStatus != ERROR_SUCCESS)
 		{
 			// Setup failed after we created the key: clean up our own key (volatile keys otherwise linger until
-			// logoff) and give up. HKCU is still the real hive here, so the delete goes through the container handle.
-			Log("RegOverridePredefKey(set) failed");
+			// logoff) and give up. The override never took effect, so HKCU is still the real hive here and the
+			// delete through the container handle is safe.
+			Log("RegOverridePredefKey(set) failed", overrideStatus);
 			RegCloseKey(hKey);
 			RegDeleteKeyA(m_hContainer, m_subKey);
 			RegCloseKey(m_hContainer);
@@ -124,23 +128,32 @@ public:
 		if (!m_hContainer)
 			return;
 
-		// Restore the real HKCU and verify it. This object is scoped to SteamGameServer_Init, after which the
-		// server keeps running, so a silently failed restore would leave every later HKCU access redirected to the
-		// (soon deleted) sandbox. Log it so the condition is diagnosable instead of silent.
-		if (m_overridden && RegOverridePredefKey(HKEY_CURRENT_USER, nullptr) != ERROR_SUCCESS)
-			Log("RegOverridePredefKey(restore) failed; HKCU may stay redirected to the isolation key");
+		// Restore the real HKCU and check the result. This object is scoped to SteamGameServer_Init, after which
+		// the server keeps running, so the restore state decides whether deleting the key is safe. The contract of
+		// RegOverridePredefKey does not guarantee restoration on error, so never assume it succeeded.
+		bool restored = true;
+		if (m_overridden)
+		{
+			LSTATUS restoreStatus = RegOverridePredefKey(HKEY_CURRENT_USER, nullptr);
+			if (restoreStatus != ERROR_SUCCESS)
+			{
+				restored = false;
+				Log("RegOverridePredefKey(restore) failed; leaving the isolation key in place as HKCU", restoreStatus);
+			}
+		}
 
 		if (m_hKey)
 			RegCloseKey(m_hKey);
 
-		// Delete only our own leaf, through the container handle resolved against the real hive. This does not
-		// depend on the override state above: a delete addressed through HKEY_CURRENT_USER could hit the sandbox
-		// if the restore failed, this cannot.
-		// The sandbox is read-only by design: steam_api only *reads* it (sees no running client), nothing ever
-		// writes under it, so the leaf never gains subkeys and this single-key delete always removes it. RegDeleteKeyA
-		// (unlike RegDeleteTree) cannot delete a key that has subkeys, but that case does not arise here, and it
-		// avoids the Vista+ (_WIN32_WINNT >= 0x0600) dependency RegDeleteTree would add.
-		if (m_subKey[0])
+		// Delete our own leaf ONLY if HKCU was actually restored. If the restore failed, HKCU is still mapped to
+		// this key, and deleting it would leave every later HKCU lookup in the running process hitting a key marked
+		// for deletion instead of the real hive (a real per-user Steam setting could then read as missing). In that
+		// case the key is left as is: it is volatile and is removed when the hive unloads / on logoff. When we do
+		// delete, it goes through the container handle resolved against the real hive, so the right key is hit
+		// regardless of the override state. The sandbox is read-only by design (steam_api only reads it, nothing
+		// writes under it), so the leaf never gains subkeys and this single-key RegDeleteKeyA always removes it --
+		// no need for RegDeleteTree, which would add a Vista+ (_WIN32_WINNT >= 0x0600) dependency.
+		if (restored && m_subKey[0])
 			RegDeleteKeyA(m_hContainer, m_subKey);
 
 		RegCloseKey(m_hContainer);
@@ -182,10 +195,11 @@ private:
 		buf[size - 1] = '\0';
 	}
 
-	static void Log(const char *what)
+	// Registry functions return their LSTATUS directly and do not reliably set GetLastError(), so log the status.
+	static void Log(const char *what, LSTATUS status)
 	{
 		char msg[256];
-		_snprintf(msg, sizeof(msg), "CSteamClientIsolation: %s (error %lu)\n", what, (unsigned long)GetLastError());
+		_snprintf(msg, sizeof(msg), "CSteamClientIsolation: %s (status %ld)\n", what, (long)status);
 		msg[sizeof(msg) - 1] = '\0';
 		OutputDebugStringA(msg);
 	}
