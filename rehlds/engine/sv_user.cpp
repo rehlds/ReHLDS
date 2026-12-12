@@ -1561,6 +1561,35 @@ void SV_RunDroppedCmds(usercmd_t *cmds, int numcmds, int numbackup)
 	}
 }
 
+#ifdef REHLDS_FIXES
+// Limits the dropped commands without a backup that lastcmd is replayed for
+void SV_LimitDroppedCmds(client_t *cl, const usercmd_t *cmds, int numcmds, int numbackup)
+{
+	if (net_drop <= numbackup || net_drop >= MAX_DROPPED_CMDS)
+		return;
+
+	// A move without new commands is sent only when the commands of the client start over,
+	// so lastcmd stands for none of the dropped commands and only the backups can replace them
+	if (numcmds == 0)
+	{
+		net_drop = numbackup;
+		return;
+	}
+
+	// lastcmd stands for the dropped commands only while their time has passed on the server: the commands of the client
+	// get ahead of it by clockwindow at most, as SV_CheckCmdTimes allows. Otherwise a client could skip sequence numbers
+	// to have its last command replayed for each of them. The backups and the new commands run in any case
+	double cmdstime = 0.0;
+	for (int i = 0; i < numcmds + numbackup; i++)
+		cmdstime += cmds[i].msec / 1000.0;
+
+	double budget = (realtime - cl->connecttime) + clockwindow.value - cl->cmdtime - cmdstime;
+	double lastcmdtime = cl->lastcmd.msec / 1000.0;
+	if (lastcmdtime > 0.0 && (net_drop - numbackup) * lastcmdtime > budget)
+		net_drop = numbackup + ((budget > 0.0) ? (int)(budget / lastcmdtime) : 0);
+}
+#endif // REHLDS_FIXES
+
 // Parses the move message: the movement commands of the latest packets together with the backup of the earlier ones
 void SV_ParseMove(client_t *pSenderClient)
 {
@@ -1648,11 +1677,7 @@ void SV_ParseMove(client_t *pSenderClient)
 	}
 
 #ifdef REHLDS_FIXES
-	// A move without new commands is sent only when the commands of the client start over, so lastcmd stands for
-	// none of the dropped commands and only the backups can replace them. Replaying lastcmd instead would move
-	// the player again by its last command for every sequence number the client skips
-	if (numcmds == 0 && net_drop > numbackup && net_drop < MAX_DROPPED_CMDS)
-		net_drop = numbackup;
+	SV_LimitDroppedCmds(host_client, cmds, numcmds, numbackup);
 
 	// check move commands rate for this player
 	int numCmdsToIssue = numcmds;

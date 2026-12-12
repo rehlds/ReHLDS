@@ -82,6 +82,7 @@ public:
 		m_savedNetMessage = net_message;
 		m_savedNetFrom = net_from;
 		m_savedRealtime = realtime;
+		m_savedClockWindow = clockwindow.value;
 		m_savedAreaNode = sv_areanodes[0];
 		m_savedNumAreaNodes = sv_numareanodes;
 
@@ -121,7 +122,11 @@ public:
 		cl->edict = &s_Edicts[1];
 		cl->connected = cl->active = cl->spawned = cl->fully_connected = TRUE;
 
+		// SV_WriteSpawn starts the command time of the client, Cvar_RegisterVariable gives clockwindow its default
 		realtime = 100.0;
+		cl->connecttime = realtime;
+		clockwindow.value = 0.5f;
+		m_lastSequence = 0;
 
 		netadr_t adr;
 		Q_memset(&adr, 0, sizeof(adr));
@@ -154,6 +159,7 @@ public:
 		net_message = m_savedNetMessage;
 		net_from = m_savedNetFrom;
 		realtime = m_savedRealtime;
+		clockwindow.value = m_savedClockWindow;
 		sv_areanodes[0] = m_savedAreaNode;
 		sv_numareanodes = m_savedNumAreaNodes;
 		host_client = NULL;
@@ -197,8 +203,9 @@ public:
 		COM_Munge(&buf.data[lengthPos + 2], checkedLen, sequence);
 		COM_Munge2(&buf.data[8], buf.cursize - 8, sequence & 0xFF);
 
-		// One server frame per message, as SV_ReadPackets runs it
-		realtime += 0.01;
+		// The client makes a command every 10 ms and skips a sequence number for each one it holds back
+		realtime += 0.01 * (sequence - m_lastSequence);
+		m_lastSequence = sequence;
 		g_UserCmdTimeLimiter.Frame();
 
 		net_message.data = buf.data;
@@ -214,9 +221,13 @@ public:
 	client_t *Client() { return &s_Clients[0]; }
 	float OriginX() const { return s_Edicts[1].v.origin[0]; }
 
+	// How far the commands the client has run are ahead of the time it has spent on the server
+	double CmdTimeAhead() const { return s_Clients[0].cmdtime - (realtime - s_Clients[0].connecttime); }
+
 private:
 	CGameClient *m_gameClient;
 	delta_t *m_usercmdDelta;
+	int m_lastSequence;
 
 	DLL_FUNCTIONS m_savedEntityInterface;
 	client_t *m_savedClients;
@@ -229,6 +240,7 @@ private:
 	sizebuf_t m_savedNetMessage;
 	netadr_t m_savedNetFrom;
 	double m_savedRealtime;
+	float m_savedClockWindow;
 	areanode_t m_savedAreaNode;
 	int m_savedNumAreaNodes;
 };
@@ -260,6 +272,32 @@ TEST(BackupOnlyMoveReplaysNoLastCmd, Move, 1000)
 	server.SendMove(18, 1, 2, walk);
 	LONGS_EQUAL("The next message runs its own command only", 1, g_Moves.calls);
 	DOUBLES_EQUAL("which moves the player", primed + 2.5f, server.OriginX(), 0.001);
+}
+
+// The same gap followed by a message with one empty new command: lastcmd stands for the dropped commands only while
+// their time has passed on the server, so the client gets no further ahead of it than clockwindow
+TEST(SkippedSequencesReplayElapsedTimeOnly, Move, 1000)
+{
+	EngineInitializer engInitGuard;
+	MoveTestServer server;
+
+	usercmd_t idle = MoveCmd(10, 0);
+
+	usercmd_t prime[] = { MoveCmd(255, 250), idle, idle };
+	server.SendMove(1, 1, 2, prime);
+	float primed = server.OriginX();
+
+	usercmd_t release[] = { MoveCmd(0, 0), idle, idle };
+	server.SendMove(17, 1, 2, release);
+	CHECK("The client gets no further ahead of the server than clockwindow", server.CmdTimeAhead() <= clockwindow.value + 0.001);
+	CHECK("The replays move the player by clockwindow at most", server.OriginX() - primed <= 250 * clockwindow.value);
+	float released = server.OriginX();
+
+	Q_memset(&g_Moves, 0, sizeof(g_Moves));
+	usercmd_t walk[] = { MoveCmd(10, 250), idle, idle };
+	server.SendMove(18, 1, 2, walk);
+	LONGS_EQUAL("The next message runs its own command only", 1, g_Moves.calls);
+	DOUBLES_EQUAL("which moves the player", released + 2.5f, server.OriginX(), 0.001);
 }
 
 // Packets lost on the way: the backups stand for the latest lost commands, the last command for the older ones
