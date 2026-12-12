@@ -1648,6 +1648,12 @@ void SV_ParseMove(client_t *pSenderClient)
 	}
 
 #ifdef REHLDS_FIXES
+	// A move without new commands is sent only when the commands of the client start over, so lastcmd stands for
+	// none of the dropped commands and only the backups can replace them. Replaying lastcmd instead would move
+	// the player again by its last command for every sequence number the client skips
+	if (numcmds == 0 && net_drop > numbackup && net_drop < MAX_DROPPED_CMDS)
+		net_drop = numbackup;
+
 	// check move commands rate for this player
 	int numCmdsToIssue = numcmds;
 	if (net_drop > 0)
