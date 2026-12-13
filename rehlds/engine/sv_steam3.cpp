@@ -376,6 +376,11 @@ void CSteam3Server::NotifyClientDisconnect(client_t *cl)
 	if (!cl || !m_bLoggedOn)
 		return;
 
+	// SteamID 0 is never a real user. Telling Steam that user 0 disconnected
+	// makes Steam kick all unauthenticated users (bots) with OwnerLeftGuestUser.
+	if (cl->network_userid.m_SteamID == 0)
+		return;
+
 	if (cl->network_userid.idtype == AUTH_IDTYPE_STEAM || cl->network_userid.idtype == AUTH_IDTYPE_LOCAL)
 	{
 		CRehldsPlatformHolder::get()->SteamGameServer()->SendUserDisconnect(cl->network_userid.m_SteamID);
