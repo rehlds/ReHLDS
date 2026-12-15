@@ -169,6 +169,16 @@ model_t *Mod_FindName(qboolean trackCRC, const char *name)
 			if (!avail)
 				Sys_Error("%s: mod_numknown >= MAX_KNOWN_MODELS", __func__);
 			mod = avail;
+#ifdef REHLDS_FIXES
+			// Reset the recycled slot completely so stale cache pointers,
+			// bounds (mins/maxs from a previous brush/sprite), and brush
+			// pointers do not leak into the newly loaded model (#852, #864).
+			// Only alias/studio data belongs to the cache allocator; sprite
+			// data is hunk-allocated and must never go to Cache_Free.
+			if ((mod->type == mod_alias || mod->type == mod_studio) && mod->cache.data)
+				Cache_Free(&mod->cache);
+			Q_memset(mod, 0, sizeof(*mod));
+#endif
 			Mod_FillInCRCInfo(trackCRC, avail - mod_known);
 		}
 		Q_strncpy(mod->name, name, 63);
