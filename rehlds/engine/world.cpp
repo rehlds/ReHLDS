@@ -709,7 +709,7 @@ int SV_PointContents(const vec_t *p)
 	return (entityContents != CONTENTS_EMPTY) ? entityContents : cont;
 }
 
-// Returns true if the entity is in solid currently
+// Returns the edict the entity is stuck in at its current origin (the world edict for world geometry), or nullptr if it is not in solid
 edict_t *EXT_FUNC SV_TestEntityPosition(edict_t *ent)
 {
 	return g_RehldsHookchains.m_SV_TestEntityPosition.callChain(
