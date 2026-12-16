@@ -955,6 +955,10 @@ IRehldsHookRegistry_SV_StudioSetupBones* CRehldsHookchains::SV_StudioSetupBones(
 	return &m_SV_StudioSetupBones;
 }
 
+IRehldsHookRegistry_SV_TestEntityPosition* CRehldsHookchains::SV_TestEntityPosition() {
+	return &m_SV_TestEntityPosition;
+}
+
 int EXT_FUNC CRehldsApi::GetMajorVersion()
 {
 	return REHLDS_API_VERSION_MAJOR;

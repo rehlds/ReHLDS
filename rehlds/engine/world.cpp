@@ -709,8 +709,16 @@ int SV_PointContents(const vec_t *p)
 	return (entityContents != CONTENTS_EMPTY) ? entityContents : cont;
 }
 
-// Returns true if the entity is in solid currently
-edict_t *SV_TestEntityPosition(edict_t *ent)
+// Returns the edict the entity is stuck in at its current origin (the world edict for world geometry), or nullptr if it is not in solid
+edict_t *EXT_FUNC SV_TestEntityPosition(edict_t *ent)
+{
+	return g_RehldsHookchains.m_SV_TestEntityPosition.callChain(
+		SV_TestEntityPosition_internal,
+		ent
+	);
+}
+
+edict_t *EXT_FUNC SV_TestEntityPosition_internal(edict_t *ent)
 {
 	qboolean monsterClip = (ent->v.flags & FL_MONSTERCLIP) ? TRUE : FALSE;
 	trace_t trace = SV_Move(ent->v.origin, ent->v.mins, ent->v.maxs, ent->v.origin, MOVE_NORMAL, ent, monsterClip);
