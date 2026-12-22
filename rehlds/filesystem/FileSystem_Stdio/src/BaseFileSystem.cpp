@@ -185,8 +185,8 @@ void CBaseFileSystem::AddSearchPathInternal(const char *pPath, const char *pathI
 	sp->SetPathID(pathIDSymbol);
 	sp->SetWritePath(bAllowWrite);
 
-	// Add pack files for this path next
-	AddPackFiles(newPath);
+	// Add pack files for this path next, under the same path ID
+	AddPackFiles(newPath, pathID);
 }
 
 // Returns true on success, false on failure
@@ -457,8 +457,11 @@ void CBaseFileSystem::Close(FileHandle_t file)
 		return;
 	}
 
-	// found handle in packfiles, we shouldn't release handle
+	// The handle reads from a pack file: the FILE belongs to the pack's search path,
+	// so release only the handle and keep the FILE open
 	if (m_PackFileHandles.Find(fh->m_pFile) != m_PackFileHandles.InvalidIndex()) {
+		fh->m_pFile = nullptr;
+		delete fh;
 		return;
 	}
 
@@ -632,6 +635,17 @@ int CBaseFileSystem::Read(void *pOutput, int size, FileHandle_t file)
 	if (!fh->m_pFile) {
 		Warning(FILESYSTEM_WARNING, "FS:  Tried to Read NULL file pointer inside valid file handle!\n");
 		return 0;
+	}
+
+	// A file inside a pack must not read past its own entry into the next one
+	if (fh->m_bPack)
+	{
+		int64_t remaining = fh->m_nStartOffset + fh->m_nLength - (int64_t)FS_ftell(fh->m_pFile);
+		if (remaining <= 0)
+			return 0;
+
+		if (size > remaining)
+			size = (int)remaining;
 	}
 
 	int result = FS_fread(pOutput, 1, size, fh->m_pFile);
@@ -917,6 +931,12 @@ bool CBaseFileSystem::AddPackFileFromPath(const char *pPath, const char *pakfile
 	fh->m_bErrorFlagged = false;
 	fh->m_pFile         = Trace_FOpen(fullpath, "rb");
 
+	if (!fh->m_pFile)
+	{
+		delete fh;
+		return false;
+	}
+
 	// Add this pack file to the search path
 	int newIndex = m_SearchPaths.AddToTail();
 	CSearchPath *sp = &m_SearchPaths[newIndex];
@@ -934,10 +954,11 @@ bool CBaseFileSystem::AddPackFileFromPath(const char *pPath, const char *pakfile
 		// Get the length of the pack file:
 		packappenededheader_t appended;
 		FS_fseek(fh->m_pFile, -signed(sizeof(appended)), FILESYSTEM_SEEK_TAIL);
-		FS_fread(&appended, 1, sizeof(appended), fh->m_pFile);
-
-		if (Q_strcmp(appended.id, "PACKAPPE") != 0)
+		// id is not null-terminated
+		if (FS_fread(&appended, 1, sizeof(appended), fh->m_pFile) != sizeof(appended)
+			|| Q_memcmp(appended.id, "PACKAPPE", sizeof(appended.id)) != 0)
 		{
+			// the search path's destructor closes the pack file
 			m_SearchPaths.Remove(newIndex);
 			return false;
 		}
@@ -948,7 +969,7 @@ bool CBaseFileSystem::AddPackFileFromPath(const char *pPath, const char *pakfile
 	if (!PreparePackFile(*sp, headeroffset))
 	{
 		// Failed for some reason, ignore it
-		Trace_FClose(fh->m_pFile);
+		// the search path's destructor closes the pack file
 		m_SearchPaths.Remove(newIndex);
 		return false;
 	}
@@ -965,7 +986,11 @@ bool CBaseFileSystem::PreparePackFile(CSearchPath &packfile, int64_t offsetofpac
 {
 	packheader_t header;
 	FS_fseek(packfile.m_hPackFile->m_pFile, packfile.m_hPackFile->m_nStartOffset + offsetofpackinmetafile, FILESYSTEM_SEEK_HEAD);
-	FS_fread(&header, 1, sizeof(header), packfile.m_hPackFile->m_pFile);
+	if (FS_fread(&header, 1, sizeof(header), packfile.m_hPackFile->m_pFile) != sizeof(header))
+	{
+		Warning(FILESYSTEM_WARNING, "%s is not a packfile\n", packfile.GetPath().String());
+		return false;
+	}
 
 	if (*(uint32_t *)header.id == MAKEID('P', 'K', '6', '4')) {
 		return Prepare64BitPackFile(packfile, offsetofpackinmetafile);
@@ -974,6 +999,11 @@ bool CBaseFileSystem::PreparePackFile(CSearchPath &packfile, int64_t offsetofpac
 	if (*(uint32_t *)header.id != MAKEID('P', 'A', 'C', 'K'))
 	{
 		Warning(FILESYSTEM_WARNING, "%s is not a packfile\n", packfile.GetPath().String());
+		return false;
+	}
+
+	if (header.dirlen < 0 || (size_t)header.dirlen / sizeof(packfile_t) > MAX_DIR_PACK_FILES) {
+		Warning(FILESYSTEM_WARNING, "%s has an invalid directory size %i\n", packfile.GetPath().String(), header.dirlen);
 		return false;
 	}
 
@@ -991,11 +1021,20 @@ bool CBaseFileSystem::PreparePackFile(CSearchPath &packfile, int64_t offsetofpac
 			return false;
 		}
 
+		// Read whole entries only: dirlen may not be a multiple of the entry size
 		FS_fseek(packfile.m_hPackFile->m_pFile, packfile.m_hPackFile->m_nStartOffset + header.dirofs + offsetofpackinmetafile, FILESYSTEM_SEEK_HEAD);
-		Read(newfiles, header.dirlen, packfile.m_hPackFile->m_pFile);
+		if (FS_fread(newfiles, sizeof(packfile_t), numpackfiles, packfile.m_hPackFile->m_pFile) != (size_t)numpackfiles)
+		{
+			Warning(FILESYSTEM_WARNING, "%s has a truncated directory\n", packfile.GetPath().String());
+			delete [] newfiles;
+			return false;
+		}
 
 		for (int i = 0; i < numpackfiles; i++)
 		{
+			// the name is not guaranteed to be null-terminated
+			newfiles[i].name[sizeof(newfiles[i].name) - 1] = '\0';
+
 			Q_strlwr(newfiles[i].name);
 			FixSlashes(newfiles[i].name);
 
@@ -1019,7 +1058,11 @@ bool CBaseFileSystem::Prepare64BitPackFile(CSearchPath &packfile, int64_t offset
 {
 	packheader64_t header;
 	FS_fseek(packfile.m_hPackFile->m_pFile, packfile.m_hPackFile->m_nStartOffset + offsetofpackinmetafile, FILESYSTEM_SEEK_HEAD);
-	FS_fread(&header, 1, sizeof(header), packfile.m_hPackFile->m_pFile);
+	if (FS_fread(&header, 1, sizeof(header), packfile.m_hPackFile->m_pFile) != sizeof(header))
+	{
+		Warning(FILESYSTEM_WARNING, "%s is not a packfile\n", packfile.GetPath().String());
+		return false;
+	}
 
 	if (*(uint32_t *)header.id != MAKEID('P', 'K', '6', '4'))
 	{
@@ -1027,7 +1070,12 @@ bool CBaseFileSystem::Prepare64BitPackFile(CSearchPath &packfile, int64_t offset
 		return false;
 	}
 
-	int numpackfiles = header.dirlen / sizeof(packfile64_t);
+	if (header.dirlen < 0 || (uint64_t)header.dirlen / sizeof(packfile64_t) > MAX_DIR_PACK_FILES) {
+		Warning(FILESYSTEM_WARNING, "%s has an invalid directory size %lld\n", packfile.GetPath().String(), (long long)header.dirlen);
+		return false;
+	}
+
+	int numpackfiles = int(header.dirlen / sizeof(packfile64_t));
 	if (numpackfiles > MAX_DIR_PACK_FILES) {
 		Warning(FILESYSTEM_WARNING, "%s has %i files\n", packfile.GetPath().String(), numpackfiles);
 		return false;
@@ -1041,11 +1089,20 @@ bool CBaseFileSystem::Prepare64BitPackFile(CSearchPath &packfile, int64_t offset
 			return false;
 		}
 
+		// Read whole entries only: dirlen may not be a multiple of the entry size
 		FS_fseek(packfile.m_hPackFile->m_pFile, packfile.m_hPackFile->m_nStartOffset + header.dirofs + offsetofpackinmetafile, FILESYSTEM_SEEK_HEAD);
-		Read(newfiles, header.dirlen, packfile.m_hPackFile->m_pFile);
+		if (FS_fread(newfiles, sizeof(packfile64_t), numpackfiles, packfile.m_hPackFile->m_pFile) != (size_t)numpackfiles)
+		{
+			Warning(FILESYSTEM_WARNING, "%s has a truncated directory\n", packfile.GetPath().String());
+			delete [] newfiles;
+			return false;
+		}
 
 		for (int i = 0; i < numpackfiles; i++)
 		{
+			// the name is not guaranteed to be null-terminated
+			newfiles[i].name[sizeof(newfiles[i].name) - 1] = '\0';
+
 			Q_strlwr(newfiles[i].name);
 			FixSlashes(newfiles[i].name);
 
@@ -1066,7 +1123,7 @@ bool CBaseFileSystem::Prepare64BitPackFile(CSearchPath &packfile, int64_t offset
 }
 
 // Search pPath for pak?.pak files and add to search path if found
-void CBaseFileSystem::AddPackFiles(const char *pPath)
+void CBaseFileSystem::AddPackFiles(const char *pPath, const char *pathID)
 {
 	int pakcount;
 	// determine pak files, [pak0..pakN]
@@ -1088,7 +1145,7 @@ void CBaseFileSystem::AddPackFiles(const char *pPath)
 	{
 		char pakfile[512];
 		Q_sprintf(pakfile, "pak%i.pak", i);
-		AddPackFileFromPath(pPath, pakfile, false, "");
+		AddPackFileFromPath(pPath, pakfile, false, pathID);
 	}
 }
 
@@ -1670,7 +1727,11 @@ CBaseFileSystem::CSearchPath::~CSearchPath()
 {
 	if (m_bIsPackFile && m_hPackFile)
 	{
+		// m_hPackFile owns the pack's FILE, close both here.
+		// Close() takes a CFileHandle and would skip a FILE that is still a pack handle.
 		BaseFileSystem()->m_PackFileHandles.FindAndRemove(m_hPackFile->m_pFile);
-		BaseFileSystem()->Close(m_hPackFile->m_pFile);
+		BaseFileSystem()->Trace_FClose(m_hPackFile->m_pFile);
+		delete m_hPackFile;
+		m_hPackFile = nullptr;
 	}
 }
