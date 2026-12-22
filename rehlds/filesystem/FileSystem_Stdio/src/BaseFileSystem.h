@@ -307,7 +307,7 @@ protected:
 	FileHandle_t FindFile(CSearchPath *path, const char *pFileName, const char *pOptions, bool bFromCache = false);
 	int FastFindFileSize(CSearchPath *path, const char *pFileName);
 	void RemoveAllMapSearchPaths();
-	void AddPackFiles(const char *pPath);
+	void AddPackFiles(const char *pPath, const char *pathID);
 	bool AddPackFileFromPath(const char *pPath, const char *pakfile, bool bCheckForAppendedPack, const char *pathID);
 	bool PreparePackFile(CSearchPath &packfile, int64_t offsetofpackinmetafile);
 	bool Prepare64BitPackFile(CSearchPath &packfile, int64_t offsetofpackinmetafile);
