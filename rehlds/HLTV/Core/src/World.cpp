@@ -1187,7 +1187,7 @@ int World::FindBestBaseline(int index, entity_state_t **baseline, entity_state_t
 	int bitnumber = 0;
 	int bestfound = index;
 
-	for (i = index - 1; bestbitnumber > 0 && i >= 0 && (index - i) <= 64; i--)
+	for (i = index - 1; bestbitnumber > 0 && i >= 0 && (index - i) < 64; i--)
 	{
 		if (to[index].modelindex == to[i].modelindex)
 		{
